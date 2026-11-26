@@ -19,6 +19,7 @@ hl.monitor({
   -- position = "auto-left",
   transform = 0,
   scale = 1,
+  -- scale = 1.2,
   -- mirror = monitor1,
 })
 
@@ -90,18 +91,17 @@ end)
 
 -- ----------------------------------------------------------------------------
 -- Monitor 2 rotation toggle
-local is_rotated = false
+-- Cycles through all 4 rotations:
+--   0 = normal (0°), 1 = 90°, 2 = 180°, 3 = 270°
+local current_transform = 0
 
 local function toggle_monitor_rotation()
-  is_rotated = not is_rotated
-
-  -- Choose 1 (90° portrait) or 0 (normal landscape)
-  local new_transform = is_rotated and 1 or 0
+  current_transform = (current_transform + 1) % 4
 
   -- Re-apply the monitor config instantly with the new transform value
   hl.monitor({
     output = monitor2,
-    transform = new_transform
+    transform = current_transform
   })
 end
 

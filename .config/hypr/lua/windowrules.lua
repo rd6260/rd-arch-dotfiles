@@ -46,6 +46,12 @@ hl.window_rule({
   float = true,
 })
 
+hl.window_rule({
+  name = "mpv-floating",
+  match = { class = "mpv" },
+  float = true,
+})
+
 -- hl.window_rule({
 -- 	name = "vesktop-workspace",
 -- 	match = {
