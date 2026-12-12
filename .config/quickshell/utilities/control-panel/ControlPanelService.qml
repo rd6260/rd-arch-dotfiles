@@ -220,6 +220,21 @@ EOF
     // --- Synced Lyrics overlay ---
     property bool lyricsEnabled: false
 
+    // Look: "classic" (plain sliding text) | "ink" (hand-cut boiling letters).
+    // Saved across restarts.
+    readonly property string lyricsStyle: _lyricsPrefs.style === "ink" ? "ink" : "classic"
+    function setLyricsStyle(style) { _lyricsPrefs.style = style; }
+
+    property var _lyricsPrefsFile: FileView {
+        path: Quickshell.env("HOME") + "/.local/state/quickshell/lyrics.json"
+        printErrors: false
+        onAdapterUpdated: writeAdapter()
+        JsonAdapter {
+            id: _lyricsPrefs
+            property string style: "classic"
+        }
+    }
+
     // --- Night Light ---
     property bool nightLightEnabled: false
     property int nightLightTemp: 3000

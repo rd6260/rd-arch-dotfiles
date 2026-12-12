@@ -5,6 +5,7 @@ import Quickshell.Io
 import "."
 import "../../theme"
 import "../../notifications"
+import "../media-panel"
 
 /**
  * The control panel popup content.
@@ -562,12 +563,29 @@ Item {
                 }
 
                 // ── Synced Lyrics ──
+                // Left-click: on/off. Right-click: style options.
                 ToggleButton {
                     icon: "󰝚"
                     label: "Lyrics"
+                    tooltip: {
+                        if (!ControlPanelService.lyricsEnabled) return "";
+                        const p = MediaPanelService.focusedPlayer;
+                        return p ? "Following " + (p.identity || "player") + " (media panel)" : "No media player";
+                    }
                     active: ControlPanelService.lyricsEnabled
+                    hasDropdown: ControlPanelService.lyricsEnabled
+                    dropdownOpen: panelRoot.expandedSection === "lyrics"
                     cellWidth: toggleGrid.cellW
-                    onToggled: ControlPanelService.lyricsEnabled = !ControlPanelService.lyricsEnabled
+                    onToggled: {
+                        if (ControlPanelService.lyricsEnabled && panelRoot.expandedSection === "lyrics")
+                            panelRoot.expandedSection = "none";
+                        ControlPanelService.lyricsEnabled = !ControlPanelService.lyricsEnabled;
+                    }
+                    onRightClicked: {
+                        if (!ControlPanelService.lyricsEnabled)
+                            ControlPanelService.lyricsEnabled = true;
+                        panelRoot.expandedSection = panelRoot.expandedSection === "lyrics" ? "none" : "lyrics";
+                    }
                 }
             }
         }
@@ -821,6 +839,98 @@ Item {
             }
         }
 
+        // ─── Lyrics Settings ─────────────────────────────────────────────────
+        Item {
+            width: parent.width
+            height: panelRoot.expandedSection === "lyrics" && ControlPanelService.lyricsEnabled ? lyricsColumn.implicitHeight + 8 : 0
+
+            Item {
+                width: parent.width
+                height: parent.height
+                clip: lyricsAnim.running
+                visible: height > 0
+                Behavior on height { NumberAnimation { id: lyricsAnim; duration: 300; easing.type: Easing.OutExpo } }
+
+            Column {
+                id: lyricsColumn
+                width: parent.width
+                topPadding: 4
+
+                Item {
+                    width: parent.width
+                    height: 32
+                    Text {
+                        anchors { left: parent.left; leftMargin: 20; verticalCenter: parent.verticalCenter }
+                        text: "Lyrics Style"
+                        color: Theme.on_surface_variant
+                        font { family: "Google Sans Medium"; pixelSize: 11 }
+                    }
+                }
+
+                Rectangle {
+                    width: parent.width - 32; height: 1
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    color: Theme.outline_variant; opacity: 0.4
+                }
+
+                // Classic | Ink
+                Item {
+                    width: parent.width
+                    height: 50
+
+                    Row {
+                        id: styleRow
+                        anchors.centerIn: parent
+                        spacing: 8
+                        readonly property real chipW: (lyricsColumn.width - 32 - spacing) / 2
+
+                        Repeater {
+                            model: [
+                                { key: "classic", label: "Classic", icon: "󰊄" },
+                                { key: "ink",     label: "Ink",     icon: "󰏫" },
+                            ]
+                            delegate: Rectangle {
+                                id: chip
+                                required property var modelData
+                                readonly property bool selected: ControlPanelService.lyricsStyle === modelData.key
+                                width: styleRow.chipW
+                                height: 34
+                                radius: 10
+                                color: selected ? Theme.secondary_container
+                                     : chipHover.hovered ? Theme.surface_container_highest
+                                     : Theme.surface_container_high
+                                Behavior on color { ColorAnimation { duration: 120 } }
+
+                                Row {
+                                    anchors.centerIn: parent
+                                    spacing: 6
+                                    Text {
+                                        text: chip.modelData.icon
+                                        font { family: "JetBrainsMono Nerd Font"; pixelSize: 13 }
+                                        color: chip.selected ? Theme.on_secondary_container : Theme.on_surface_variant
+                                        anchors.verticalCenter: parent.verticalCenter
+                                    }
+                                    Text {
+                                        text: chip.modelData.label
+                                        font { family: "Google Sans Medium"; pixelSize: 12 }
+                                        color: chip.selected ? Theme.on_secondary_container : Theme.on_surface
+                                        anchors.verticalCenter: parent.verticalCenter
+                                    }
+                                }
+
+                                HoverHandler { id: chipHover }
+                                TapHandler {
+                                    cursorShape: Qt.PointingHandCursor
+                                    onTapped: ControlPanelService.setLyricsStyle(chip.modelData.key)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            }
+        }
+
         // Bottom padding
         Item { width: 1; height: 12 }
     }
@@ -842,6 +952,7 @@ Item {
 
     signal toggled()
     signal longToggled()
+    signal rightClicked()
 
     width: cellWidth
     height: 72
@@ -964,6 +1075,10 @@ Item {
             longPressThreshold: 0.6
             onTapped: btn.toggled()
             onLongPressed: btn.longToggled()
+        }
+        TapHandler {
+            acceptedButtons: Qt.RightButton
+            onTapped: btn.rightClicked()
         }
     }
 }

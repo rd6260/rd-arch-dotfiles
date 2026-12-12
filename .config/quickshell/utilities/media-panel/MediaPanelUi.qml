@@ -113,6 +113,26 @@ Item {
             boundsBehavior: Flickable.StopAtBounds
             clip: true
 
+            // The page on screen is the "focused" player; synced lyrics follow it.
+            readonly property int shownIndex: width > 0 ? Math.round(contentX / width) : 0
+            onMovementEnded: {
+                const p = Mpris.players.values[shownIndex];
+                if (p) MediaPanelService.focusedPlayerName = p.dbusName;
+            }
+
+            // Keep the page on the focused player when players come and go,
+            // and across screens (each screen has its own panel).
+            function showFocused() {
+                if (count > 0 && !moving)
+                    positionViewAtIndex(MediaPanelService.focusedIndex, ListView.Beginning);
+            }
+            onCountChanged: Qt.callLater(showFocused)
+            Connections {
+                target: MediaPanelService
+                function onFocusedIndexChanged() { playerList.showFocused(); }
+                function onPanelOpenChanged() { playerList.showFocused(); }
+            }
+
             layer.enabled: true
             layer.effect: OpacityMask {
                 maskSource: Rectangle {

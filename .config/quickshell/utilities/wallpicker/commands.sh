@@ -11,6 +11,8 @@ awww img "$1" \
 # matugen image "$1" --source-color-index 0 --json hex > ~/.config/wayfire/assets/shared/colors.json
 matugen image "$1" --source-color-index 0
 
+echo "$1" > $HOME/.cache/wallpaper
+
 # Store last used wallpaper filename in cache
 mkdir -p ~/.cache/wallpicker
 basename "$1" > ~/.cache/wallpicker/last_wallpaper
