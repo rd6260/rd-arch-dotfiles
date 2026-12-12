@@ -17,6 +17,55 @@ QtObject {
     // Name of the screen the panel is open on
     property string panelScreen: ""
 
+    // --- External monitor brightness (DDC/CI) ---
+    // One DdcMonitor per external display, re-detected when screens change.
+    // The laptop panel doesn't support DDC and is handled by brightnessctl.
+    property var _ddcList: []
+    readonly property var externalMonitors: _ddcVariants.instances
+
+    property var _ddcVariants: Variants {
+        model: root._ddcList
+        delegate: DdcMonitor {}
+    }
+
+    property var _ddcDetect: Process {
+        command: ["ddcutil", "detect", "--brief"]
+        running: true
+        stdout: StdioCollector {
+            onStreamFinished: {
+                let found = [];
+                for (const block of text.split("\n\n")) {
+                    // Blocks headed "Invalid display" have no DDC support
+                    if (!block.trim().startsWith("Display ")) continue;
+                    const bus = block.match(/I2C bus:\s*\/dev\/i2c-(\d+)/);
+                    if (!bus) continue;
+                    const mon = block.match(/Monitor:\s*(.*)/);
+                    found.push({ bus: parseInt(bus[1]), name: mon ? (mon[1].split(":")[1] ?? "") : "" });
+                }
+                if (JSON.stringify(found) !== JSON.stringify(root._ddcList))
+                    root._ddcList = found;
+            }
+        }
+    }
+
+    // A freshly plugged monitor needs a moment before it answers
+    property var _ddcDetectDelay: Timer {
+        interval: 2000
+        onTriggered: {
+            root._ddcDetect.running = false;
+            root._ddcDetect.running = true;
+        }
+    }
+
+    property var _screenWatch: Connections {
+        target: Quickshell
+        function onScreensChanged() { root._ddcDetectDelay.restart(); }
+    }
+
+    onPanelOpenChanged: if (panelOpen) {
+        for (const m of externalMonitors) m.refresh();
+    }
+
     // --- Audio settings window ---
     property bool audioSettingsOpen: false
 

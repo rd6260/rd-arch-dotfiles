@@ -647,6 +647,24 @@ Item {
                 }
             }
 
+            // ── External monitor brightness sliders ──
+            Repeater {
+                model: ControlPanelService.externalMonitors
+
+                delegate: SliderRow {
+                    required property var modelData
+                    visible: modelData.ready
+                    icon: "󰍹"
+                    value: modelData.value
+                    active: modelData.value > 0.0
+                    accentColor: "#f9a825"
+                    width: parent.width
+                    onSliderMoved: value => modelData.setValue(value)
+                    onDragStarted:  modelData.dragging = true
+                    onDragFinished: modelData.dragging = false
+                }
+            }
+
             // ── Night Light slider ──
             Item {
                 width: parent.width
