@@ -1,378 +1,210 @@
 import Quickshell
 import Quickshell.Wayland
 import Quickshell.Hyprland
+import Quickshell.Services.Notifications
 import QtQuick
-import Qt5Compat.GraphicalEffects
+import QtQuick.Effects
+import QtQuick.Shapes
 import "../theme"
+import "."
 
 /**
- * Renders a stack of transient desktop notifications on the focused monitor.
+ * Stack of transient desktop notifications on the focused monitor.
+ * A single window, so each notification has exactly one expiry timer.
  */
-Variants {
-    id: root
-    model: Quickshell.screens
+PanelWindow {
+    id: popupWindow
 
-    delegate: PanelWindow {
-        id: notificationPopup
+    screen: Quickshell.screens.find(s => s.name === Hyprland.focusedMonitor?.name) ?? Quickshell.screens[0]
+    visible: CentralNotifServer.trackedNotifications.values.length > 0
 
-        // --- Screen & Model Configuration ---
-        required property var modelData
-        screen: modelData
+    WlrLayershell.layer: WlrLayer.Overlay
+    WlrLayershell.namespace: "notification_overlay"
+    WlrLayershell.exclusionMode: ExclusionMode.Ignore
 
-        ListModel {
-            id: activeNotifications
-        }
+    color: "transparent"
 
-        /**
-         * Removes a notification from the local model by ID.
-         */
-        function disposeNotification(notificationId) {
-            for (let i = 0; i < activeNotifications.count; i++) {
-                if (activeNotifications.get(i).notificationEntry.id === notificationId) {
-                    activeNotifications.remove(i, 1);
-                    break;
-                }
-            }
-        }
+    anchors {
+        top: true
+        right: true
+    }
+    margins {
+        top: 40
+        right: 5
+    }
 
-        // --- Window State ---
-        // Logic: Visible only if monitor is focused and there are active notifications.
-        visible: {
-            const isFocused = Hyprland.focusedMonitor && modelData.name === Hyprland.focusedMonitor.name;
-            return isFocused && activeNotifications.count > 0;
-        }
+    implicitWidth: 390
+    implicitHeight: Math.max(1, stack.implicitHeight + 40)
 
-        // --- LayerShell Properties ---
-        WlrLayershell.layer: WlrLayer.Overlay
-        WlrLayershell.namespace: "notification_overlay"
-        WlrLayershell.exclusionMode: ExclusionMode.Ignore
-
-        color: "transparent"
-
+    Column {
+        id: stack
+        width: 350
+        spacing: 12
         anchors {
-            top: true
-            right: true
-        }
-        margins {
-            top: 40
-            right: 5
+            top: parent.top
+            right: parent.right
+            topMargin: 20
+            rightMargin: 20
         }
 
-        implicitWidth: 390
-        implicitHeight: notificationStack.implicitHeight + 40
-
-        // --- Notification Service Integration ---
-        Connections {
-            target: CentralNotifServer
-
-            function onNotification(notification) {
-                // Suppress popup display when Do Not Disturb is active
-                if (NotifHistoryService.dndEnabled) {
-                    NotifHistoryService.addNotification(notification);
-                    return;
-                }
-
-                let existingIndex = -1;
-                for (let i = 0; i < activeNotifications.count; i++) {
-                    if (activeNotifications.get(i).notificationEntry.id === notification.id) {
-                        existingIndex = i;
-                        break;
-                    }
-                }
-
-                if (existingIndex !== -1) {
-                    activeNotifications.setProperty(existingIndex, "notificationEntry", notification);
-                } else {
-                    activeNotifications.insert(0, {
-                        "notificationEntry": notification
-                    });
-                }
-            }
-        }
-
-        // --- Notification Stack Layout ---
-        Column {
-            id: notificationStack
-            width: 350
-            spacing: 12
-            anchors {
-                top: parent.top
-                right: parent.right
-                topMargin: 20
-                rightMargin: 20
+        Repeater {
+            // Newest first. ScriptModel keeps existing delegates (and their timers) alive.
+            model: ScriptModel {
+                values: [...CentralNotifServer.trackedNotifications.values].reverse()
             }
 
-            Repeater {
-                model: activeNotifications
-                delegate: notificationDelegate
-            }
-        }
-
-        // --- Notification Item Delegate ---
-        Component {
-            id: notificationDelegate
-
-            Item {
-                id: delegateContainer
+            delegate: Item {
+                id: entry
                 width: 350
-                height: notificationCard.height + 20
-                anchors.horizontalCenter: parent.horizontalCenter
+                height: card.height + 20
 
-                required property var notificationEntry
+                required property var modelData
+                readonly property bool critical: modelData.urgency === NotificationUrgency.Critical
+                readonly property var buttons: modelData.actions.filter(a => a.identifier !== "default")
+                property real remaining: 1.0
 
-                readonly property string applicationName: notificationEntry.appName || "Notification"
-                readonly property string applicationIcon: notificationEntry.image || notificationEntry.appIcon
-                property real lifeSpanProgress: 1.0
-
-                Connections {
-                    target: notificationEntry
-                    function onClosed(reason) {
-                        notificationPopup.disposeNotification(notificationEntry.id);
-                    }
-                }
-
-                /** Automatic expiration timer */
-                NumberAnimation {
-                    id: expiryTimer
-                    target: delegateContainer
-                    property: "lifeSpanProgress"
+                NumberAnimation on remaining {
+                    id: expiry
                     from: 1.0
                     to: 0.0
                     duration: 5000
-                    running: true
-                    onFinished: if (lifeSpanProgress <= 0.01)
-                        notificationEntry.expire()
+                    running: !entry.critical
+                    paused: !entry.critical && hover.hovered
+                    onFinished: entry.modelData.expire()
                 }
 
-                // --- Visual Effects (Shadow) ---
-                Rectangle {
-                    id: shadowSource
-                    anchors.fill: notificationCard
-                    anchors.margins: -1
-                    radius: notificationCard.radius
-                    color: notificationCard.color
-                    visible: false
+                Connections {
+                    target: entry.modelData
+                    function onSummaryChanged() { if (!entry.critical) expiry.restart(); }
+                    function onBodyChanged() { if (!entry.critical) expiry.restart(); }
                 }
 
-                DropShadow {
-                    anchors.fill: shadowSource
-                    source: shadowSource
-                    radius: interactionArea.containsMouse ? 20 : 12
-                    samples: 32
+                RectangularShadow {
+                    anchors.fill: card
+                    radius: card.radius
+                    blur: hover.hovered ? 20 : 12
+                    offset.y: hover.hovered ? 6 : 3
                     color: "#66000000"
-                    verticalOffset: interactionArea.containsMouse ? 6 : 3
-
-                    Behavior on radius {
-                        NumberAnimation {
-                            duration: 200
-                            easing.type: Easing.OutCubic
-                        }
-                    }
-                    Behavior on verticalOffset {
-                        NumberAnimation {
-                            duration: 200
-                            easing.type: Easing.OutCubic
-                        }
-                    }
                 }
 
-                // --- Notification Card ---
                 Rectangle {
-                    id: notificationCard
+                    id: card
                     width: parent.width
-                    height: layoutContent.implicitHeight + 32
+                    height: content.implicitHeight + 32
                     y: 4
                     radius: 12
                     border.width: 1
-                    border.color: Theme.outline_variant
+                    border.color: entry.critical ? Theme.critical : Theme.outline_variant
+                    color: hover.hovered ? Qt.lighter(Theme.surface_container, 1.06) : Theme.surface_container
+                    scale: cardArea.pressed ? 0.98 : 1.0
 
-                    color: interactionArea.containsMouse ? Qt.lighter(Theme.surface_container, 1.06) : Theme.surface_container
+                    Behavior on color { ColorAnimation { duration: 150 } }
+                    Behavior on scale { NumberAnimation { duration: 100; easing.type: Easing.OutCubic } }
 
-                    scale: interactionArea.pressed ? 0.98 : 1.0
-
-                    Behavior on color {
-                        ColorAnimation {
-                            duration: 150
-                        }
-                    }
-                    Behavior on scale {
-                        NumberAnimation {
-                            duration: 100
-                            easing.type: Easing.OutCubic
-                        }
-                    }
+                    HoverHandler { id: hover }
 
                     MouseArea {
-                        id: interactionArea
+                        id: cardArea
                         anchors.fill: parent
-                        hoverEnabled: true
                         cursorShape: Qt.PointingHandCursor
-
                         onClicked: {
-                            let invoked = false;
-
-                            // Check if the application provided any actions
-                            if (notificationEntry.actions) {
-                                for (let i = 0; i < notificationEntry.actions.length; i++) {
-                                    if (notificationEntry.actions[i].identifier === "default") {
-                                        notificationEntry.actions[i].invoke();
-                                        invoked = true;
-                                        break;
-                                    }
-                                }
-                            }
-
-                            // Fallback: If no default action exists, just dismiss
-                            if (!invoked) {
-                                notificationEntry.dismiss();
-                            }
+                            const action = entry.modelData.actions.find(a => a.identifier === "default");
+                            if (action)
+                                action.invoke();
+                            else
+                                entry.modelData.dismiss();
                         }
                     }
 
                     Column {
-                        id: layoutContent
+                        id: content
                         width: parent.width - 32
                         anchors.centerIn: parent
                         spacing: 12
 
-                        // Header (Icon & Text)
                         Item {
                             width: parent.width
-                            height: Math.max(iconWrapper.height, textStack.implicitHeight)
+                            height: Math.max(icon.height, texts.implicitHeight)
 
-                            Item {
-                                id: iconWrapper
+                            NotifIcon {
+                                id: icon
                                 width: 48
                                 height: 48
-                                anchors {
-                                    left: parent.left
-                                    top: parent.top
-                                }
-
-                                // Icon Fallback
-                                Rectangle {
-                                    anchors.fill: parent
-                                    radius: width / 2
-                                    color: Theme.primary_container
-                                    visible: !delegateContainer.applicationIcon
-
-                                    Text {
-                                        anchors.centerIn: parent
-                                        text: "!"
-                                        color: Theme.on_primary_container
-                                        font {
-                                            family: "Google Sans Medium"
-                                            pixelSize: 24
-                                            bold: true
-                                        }
-                                    }
-                                }
-
-                                Rectangle {
-                                    id: iconMask
-                                    anchors.fill: parent
-                                    radius: width / 2
-                                    visible: false
-                                }
-
-                                Image {
-                                    anchors.fill: parent
-                                    source: delegateContainer.applicationIcon
-                                    fillMode: Image.PreserveAspectCrop
-                                    visible: !!delegateContainer.applicationIcon
-                                    layer.enabled: true
-                                    layer.effect: OpacityMask {
-                                        maskSource: iconMask
-                                    }
-                                }
+                                radius: width / 2
+                                source: NotifHistoryService.resolveIcon(entry.modelData.image)
+                                    || NotifHistoryService.resolveIcon(entry.modelData.appIcon)
                             }
 
-                            // Text Content
                             Column {
-                                id: textStack
+                                id: texts
                                 spacing: 4
                                 anchors {
-                                    left: iconWrapper.right
-                                    right: closeAction.left
+                                    left: icon.right
+                                    right: closeButton.left
                                     top: parent.top
                                     leftMargin: 12
                                     rightMargin: 8
                                 }
 
                                 Text {
-                                    text: delegateContainer.applicationName
-                                    color: Theme.on_surface_variant
-                                    font {
-                                        family: "Google Sans Medium"
-                                        // pixelSize: 10
-                                        pointSize: 8
-                                    }
                                     width: parent.width
-                                }
-
-                                Text {
-                                    text: notificationEntry.summary
-                                    color: Theme.on_surface
-                                    font {
-                                        family: "Google Sans Medium"
-                                        pointSize: 10
-                                        bold: true
-                                    }
-                                    width: parent.width
+                                    text: entry.modelData.appName || "Notification"
+                                    textFormat: Text.PlainText
                                     elide: Text.ElideRight
+                                    color: Theme.on_surface_variant
+                                    font { family: "Google Sans Medium"; pointSize: 8 }
                                 }
 
                                 Text {
-                                    text: notificationEntry.body
-                                    color: Theme.on_surface_variant
-                                    font {
-                                        family: "Google Sans"
-                                        pointSize: 10
-                                    }
                                     width: parent.width
-                                    wrapMode: Text.WordWrap
+                                    text: entry.modelData.summary
+                                    textFormat: Text.PlainText
+                                    elide: Text.ElideRight
+                                    color: Theme.on_surface
+                                    font { family: "Google Sans Medium"; pointSize: 10; bold: true }
+                                }
+
+                                Text {
+                                    width: parent.width
+                                    text: entry.modelData.body.replace(/\n/g, "<br>")
+                                    textFormat: Text.StyledText
+                                    wrapMode: Text.Wrap
+                                    maximumLineCount: 6
+                                    elide: Text.ElideRight
+                                    color: Theme.on_surface_variant
+                                    font { family: "Google Sans"; pointSize: 10 }
                                 }
                             }
 
-                            // Close Action & Timer Ring
+                            // Close button with countdown ring
                             Rectangle {
-                                id: closeAction
+                                id: closeButton
                                 width: 24
                                 height: 24
                                 radius: 12
-                                color: "transparent"
-                                anchors {
-                                    top: parent.top
-                                    right: parent.right
-                                }
+                                anchors { top: parent.top; right: parent.right }
+                                color: closeArea.containsMouse ? Qt.lighter(Theme.surface_variant, 1.05) : "transparent"
+                                Behavior on color { ColorAnimation { duration: 150 } }
 
-                                Behavior on color {
-                                    ColorAnimation {
-                                        duration: 150
-                                    }
-                                }
-
-                                Canvas {
-                                    id: countdownRing
+                                Shape {
                                     anchors.fill: parent
-                                    antialiasing: true
-                                    property real visualProgress: delegateContainer.lifeSpanProgress
-                                    onVisualProgressChanged: requestPaint()
+                                    visible: !entry.critical
+                                    preferredRendererType: Shape.CurveRenderer
 
-                                    onPaint: {
-                                        var ctx = getContext("2d");
-                                        ctx.clearRect(0, 0, width, height);
-                                        var centerX = width / 2, centerY = height / 2;
-                                        var radius = (width / 2) - 2.0;
-                                        var startAngle = -Math.PI / 2;
-                                        var endAngle = startAngle + (visualProgress * 2 * Math.PI);
+                                    ShapePath {
+                                        strokeColor: Theme.critical
+                                        strokeWidth: 3
+                                        fillColor: "transparent"
+                                        capStyle: ShapePath.RoundCap
 
-                                        ctx.beginPath();
-                                        ctx.arc(centerX, centerY, radius, startAngle, endAngle);
-                                        ctx.lineWidth = 3;
-                                        ctx.strokeStyle = Theme.critical;
-                                        ctx.lineCap = "round";
-                                        ctx.stroke();
+                                        PathAngleArc {
+                                            centerX: 12
+                                            centerY: 12
+                                            radiusX: 10
+                                            radiusY: 10
+                                            startAngle: -90
+                                            sweepAngle: 360 * entry.remaining
+                                        }
                                     }
                                 }
 
@@ -380,91 +212,57 @@ Variants {
                                     anchors.centerIn: parent
                                     anchors.verticalCenterOffset: -1
                                     text: "×"
-                                    color: closeMouseArea.containsMouse ? Theme.on_surface : Theme.on_surface_variant
-                                    font {
-                                        pixelSize: 18
-                                        bold: true
-                                    }
-                                    Behavior on color {
-                                        ColorAnimation {
-                                            duration: 150
-                                        }
-                                    }
+                                    color: closeArea.containsMouse ? Theme.on_surface : Theme.on_surface_variant
+                                    font { pixelSize: 18; bold: true }
                                 }
 
                                 MouseArea {
-                                    id: closeMouseArea
+                                    id: closeArea
                                     anchors.fill: parent
                                     hoverEnabled: true
                                     cursorShape: Qt.PointingHandCursor
-                                    onEntered: closeAction.color = Qt.lighter(Theme.surface_variant, 1.05)
-                                    onExited: closeAction.color = "transparent"
-                                    onClicked: event => {
-                                        event.accepted = true;
-                                        notificationEntry.dismiss();
-                                    }
+                                    onClicked: entry.modelData.dismiss()
                                 }
                             }
                         }
-                        // --- Action Buttons ---
-                        Row {
+
+                        // Non-default actions (the default one is the card click)
+                        Flow {
                             width: parent.width
                             spacing: 8
-                            visible: {
-                                if (!notificationEntry.actions)
-                                    return false;
-                                // Show row only if there are non-default actions
-                                for (let i = 0; i < notificationEntry.actions.length; i++) {
-                                    if (notificationEntry.actions[i].identifier !== "default")
-                                        return true;
-                                }
-                                return false;
-                            }
+                            visible: entry.buttons.length > 0
 
                             Repeater {
-                                model: {
-                                    if (!notificationEntry.actions)
-                                        return [];
-                                    // Filter out the "default" action — it's triggered by card click
-                                    return notificationEntry.actions.filter(a => a.identifier !== "default");
-                                }
+                                model: entry.buttons
 
                                 delegate: Rectangle {
-                                    required property var modelData   // each action object
+                                    id: button
+                                    required property var modelData
                                     height: 28
-                                    width: Math.max(80, actionLabel.implicitWidth + 24)
+                                    width: Math.min(content.width, Math.max(80, label.implicitWidth + 24))
                                     radius: 6
-                                    color: actionMouseArea.pressed ? Qt.darker(Theme.secondary_container, 1.1) : actionMouseArea.containsMouse ? Theme.secondary_container : "transparent"
+                                    color: buttonArea.pressed ? Qt.darker(Theme.secondary_container, 1.1)
+                                        : buttonArea.containsMouse ? Theme.secondary_container : "transparent"
                                     border.width: 1
                                     border.color: Theme.outline_variant
-
-                                    Behavior on color {
-                                        ColorAnimation {
-                                            duration: 120
-                                        }
-                                    }
+                                    Behavior on color { ColorAnimation { duration: 120 } }
 
                                     Text {
-                                        id: actionLabel
+                                        id: label
                                         anchors.centerIn: parent
-                                        text: modelData.text     // the human-readable label
-                                        color: Theme.on_surface
-                                        font {
-                                            family: "Google Sans Medium"
-                                            pointSize: 9
-                                        }
+                                        width: Math.min(implicitWidth, parent.width - 16)
+                                        text: button.modelData.text
                                         elide: Text.ElideRight
+                                        color: Theme.on_surface
+                                        font { family: "Google Sans Medium"; pointSize: 9 }
                                     }
 
                                     MouseArea {
-                                        id: actionMouseArea
+                                        id: buttonArea
                                         anchors.fill: parent
                                         hoverEnabled: true
                                         cursorShape: Qt.PointingHandCursor
-                                        onClicked: event => {
-                                            event.accepted = true;   // don't bubble to card's MouseArea
-                                            modelData.invoke();
-                                        }
+                                        onClicked: button.modelData.invoke()
                                     }
                                 }
                             }

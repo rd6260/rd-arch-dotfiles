@@ -1,17 +1,21 @@
 pragma Singleton
 
 import QtQuick
+import Quickshell
+import Quickshell.Io
 
 /**
- * Singleton service that stores the full notification history.
- * All received notifications are stored here, organized per-app.
+ * Singleton service that stores the notification history as plain snapshots,
+ * newest first.
  */
-QtObject {
+Singleton {
     id: root
 
     // --- Configuration ---
     /** Number of recent notifications to show in the "latest" section. */
     readonly property int latestCount: 7
+    /** Oldest entries are dropped beyond this. */
+    readonly property int maxHistory: 100
 
     // --- State ---
     property bool panelOpen: false
@@ -19,61 +23,70 @@ QtObject {
     /** When true, incoming notification popups are suppressed (Do Not Disturb). */
     property bool dndEnabled: false
 
-    // --- Storage ---
-    /**
-     * Flat list of all notifications received, newest first.
-     * Each entry is a plain JS object with snapshot fields.
-     */
+    /** appName -> true for groups expanded in the panel. */
+    property var expandedApps: ({})
+
     property var allNotifications: []
 
+    property int _revision: 0
+
     /**
-     * Derived: grouped by appName for the app-wise view.
-     * Returns an array of { appName, icon, notifications[] }
+     * Turn an icon name, file path or URL into an image source ("" if unusable).
      */
-    readonly property var groupedByApp: {
-        let map = {};
-        let order = [];
-        for (let i = 0; i < allNotifications.length; i++) {
-            let n = allNotifications[i];
-            let app = n.appName || "Unknown";
-            if (!map[app]) {
-                map[app] = { appName: app, icon: n.icon, notifications: [] };
-                order.push(app);
-            }
-            map[app].notifications.push(n);
-        }
-        return order.map(a => map[a]);
+    function resolveIcon(source) {
+        // Icon names arrive wrapped as image://icon/<name>; unwrap so missing ones are skipped.
+        source = String(source || "").replace(/^image:\/\/icon\//, "");
+        if (!source)
+            return "";
+        if (source.startsWith("/"))
+            return "file://" + source;
+        if (source.includes(":"))
+            return source;
+        return Quickshell.iconPath(source, true);
     }
 
     /**
-     * Add a new notification snapshot to history.
+     * Add (or update, by id) a notification snapshot.
      */
     function addNotification(notification) {
-        let snapshot = {
+        // Inline pixmaps die with the live notification, so don't keep their URL.
+        const image = String(notification.image || "");
+        const keptImage = image.startsWith("image://qsimage") ? "" : resolveIcon(image);
+
+        const snapshot = {
             id: notification.id,
+            revision: ++_revision,
             appName: notification.appName || "Notification",
             summary: notification.summary || "",
             body: notification.body || "",
-            icon: notification.image || notification.appIcon || "",
-            timestamp: new Date(),
+            icon: keptImage || resolveIcon(notification.appIcon),
+            timestamp: new Date()
         };
 
-        // Remove any existing entry with the same id (replace/update)
-        let existing = allNotifications.filter(n => n.id !== snapshot.id);
-        allNotifications = [snapshot, ...existing];
+        const others = allNotifications.filter(n => n.id !== snapshot.id);
+        allNotifications = [snapshot, ...others.slice(0, maxHistory - 1)];
     }
 
-    /**
-     * Clear all stored notification history.
-     */
+    function toggleApp(appName) {
+        const next = Object.assign({}, expandedApps);
+        next[appName] = !next[appName];
+        expandedApps = next;
+    }
+
     function clearAll() {
         allNotifications = [];
+        expandedApps = ({});
     }
 
-    /**
-     * Remove a specific notification by id.
-     */
     function removeById(id) {
         allNotifications = allNotifications.filter(n => n.id !== id);
+    }
+
+    // `qs ipc call notifications toggle`
+    IpcHandler {
+        target: "notifications"
+        function toggle(): void { root.panelOpen = !root.panelOpen; }
+        function clear(): void { root.clearAll(); }
+        function toggleDnd(): void { root.dndEnabled = !root.dndEnabled; }
     }
 }
