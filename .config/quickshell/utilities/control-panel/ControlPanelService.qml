@@ -198,10 +198,31 @@ EOF
     // --- Tailscale State ---
     property bool tailscaleEnabled: false
 
+    // Follows the daemon's IPN bus so changes made outside the shell
+    // (CLI, systray, another client) show up immediately. The top-level
+    // "State" field is an ipn.State: 5 = Starting, 6 = Running.
+    // The loop resubscribes if tailscaled restarts or isn't running yet.
+    property var _tailscaleWatch: Process {
+        command: ["bash", "-c", "while :; do tailscale debug watch-ipn --initial --peer-changes=false --peer-patches=false 2>/dev/null; echo DOWN; sleep 5; done"]
+        running: true
+        stdout: SplitParser {
+            onRead: line => {
+                if (line === "DOWN") {
+                    root.tailscaleEnabled = false;
+                    return;
+                }
+                const m = line.match(/^\t"State": (\d+)/);
+                if (m) root.tailscaleEnabled = m[1] === "5" || m[1] === "6";
+            }
+        }
+    }
+
+    // One-shot check after a toggle, in case the command failed and the
+    // daemon never changed state (the watcher would then stay silent).
     property var _tailscaleStateCheck: Process {
         id: tsStateCheck
         command: ["bash", "-c", "tailscale status &>/dev/null && echo \"Up\" || echo \"Down\""]
-        running: true
+        running: false
         stdout: StdioCollector {
             onStreamFinished: {
                 root.tailscaleEnabled = text.trim() === "Up";
